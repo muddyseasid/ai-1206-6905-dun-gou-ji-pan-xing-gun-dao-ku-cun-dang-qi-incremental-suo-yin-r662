@@ -21,8 +21,10 @@ ROUTE_MANIFEST: list[dict[str, str]] = [
     {"method": "POST", "path": "/api/intake/clean", "summary": "Clean and validate cutter wear delta stream"},
     {"method": "POST", "path": "/api/index/stage", "summary": "Clean deltas and stage incremental segment epoch"},
     {"method": "POST", "path": "/api/epoch/switch", "summary": "Atomically switch active epoch with optimistic lock"},
-    {"method": "POST", "path": "/api/epoch/rollback", "summary": "Rollback epoch and retract non-pinned tombstones"},
-    {"method": "POST", "path": "/api/tombstone/abort", "summary": "Record spall/seal-leak abort tombstone"},
+    {"method": "POST", "path": "/api/epoch/rollback", "summary": "Rollback epoch and adjudicate tombstones (skip generations, safety reinspection, orphan locks)"},
+    {"method": "POST", "path": "/api/tombstone/abort", "summary": "Record spall/seal-leak abort tombstone (multiple windows per cutter/fault)"},
+    {"method": "POST", "path": "/api/tombstone/reinspect", "summary": "Record fault re-inspection; passing matching inspection releases safety locks (alias: /api/tombstone/reinspection)"},
+    {"method": "GET", "path": "/api/tombstones", "summary": "List active (or all) tombstone lock windows"},
     {"method": "POST", "path": "/api/search/cutters", "summary": "Multi-way RRF retrieval with half-open window filter"},
     {"method": "POST", "path": "/api/score/ring-life", "summary": "Calibrated batch-invariant ring life & OOD scorer"},
     {"method": "POST", "path": "/api/eval/metrics", "summary": "Zero-division-safe retrieval hit metrics"},
@@ -96,8 +98,14 @@ class CutterHttpRouter:
                 target_epoch = str(body["target_epoch"])
                 expected_gen = int(body["expected_generation"])
                 reason = str(body.get("reason", "API_SPALL_ROLLBACK"))
+                skipped = body.get("skipped_epochs") or body.get("aborted_epochs")
+                live_ids = body.get("live_cutter_ids")
                 outcome = self.coordinator.rollback_epoch(
-                    target_epoch=target_epoch, expected_generation=expected_gen, reason=reason
+                    target_epoch=target_epoch,
+                    expected_generation=expected_gen,
+                    reason=reason,
+                    skipped_epochs=skipped,
+                    live_cutter_ids=live_ids,
                 )
                 return 200, outcome.to_dict()
             if verb == "POST" and path == "/api/tombstone/abort":
@@ -111,6 +119,38 @@ class CutterHttpRouter:
                     note=str(body.get("note", "")),
                 )
                 return 200, entry.to_dict()
+            if verb == "POST" and path in ("/api/tombstone/reinspect", "/api/tombstone/reinspection"):
+                if "passed" in body:
+                    passed = bool(body["passed"])
+                else:
+                    passed = str(body.get("result", "passed")).strip().lower() in (
+                        "passed",
+                        "pass",
+                        "ok",
+                        "true",
+                        "1",
+                    )
+                result = self.coordinator.record_reinspection(
+                    cutter_id=str(body["cutter_id"]),
+                    fault_code=str(body["fault_code"]),
+                    passed=passed,
+                    inspector=str(body.get("inspector", "INSPECTOR")),
+                    note=str(body.get("note", "")),
+                    window_id=body.get("window_id") or None,
+                )
+                return 200, result.to_dict()
+            if verb == "GET" and path == "/api/tombstones":
+                parsed = urlparse(raw_path)
+                include_inactive = parsed.query.lower() in (
+                    "active_only=false",
+                    "include_inactive=1",
+                    "all=1",
+                )
+                entries = self.coordinator.list_tombstones(active_only=not include_inactive)
+                return 200, {
+                    "active_count": len(self.coordinator.tombstone_service.all_active_entries()),
+                    "entries": [e.to_dict() for e in entries],
+                }
             if verb == "POST" and path == "/api/search/cutters":
                 query = CutterQuery(
                     query_id=str(body.get("query_id", "API-Q")),

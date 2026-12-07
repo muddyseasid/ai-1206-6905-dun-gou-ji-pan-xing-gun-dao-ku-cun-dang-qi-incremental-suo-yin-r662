@@ -51,7 +51,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_abort.add_argument("--lock-start", type=int, required=True)
     p_abort.add_argument("--lock-end", type=int, required=True)
     p_abort.add_argument("--severity", default="HIGH")
+    p_abort.add_argument("--inspector", default="SYSTEM")
+    p_abort.add_argument("--note", default="")
+    p_abort.add_argument("--window-id", default=None)
     p_abort.add_argument("--rollback-to", default=None)
+
+    p_rein = sub.add_parser(
+        "reinspect",
+        help="Record a fault re-inspection; a passing matching inspection releases the safety lock",
+    )
+    p_rein.add_argument("--cutter-id", required=True)
+    p_rein.add_argument("--fault-code", required=True)
+    p_rein.add_argument("--result", choices=["passed", "failed"], default="passed")
+    p_rein.add_argument("--inspector", default="INSPECTOR")
+    p_rein.add_argument("--note", default="")
+    p_rein.add_argument("--window-id", default=None)
 
     p_search = sub.add_parser("search", help="Run multi-way RRF search against active epoch")
     p_search.add_argument("--query-json", required=True, help="Path to query JSON file")
@@ -95,12 +109,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             lock_start=args.lock_start,
             lock_end=args.lock_end,
             severity=args.severity,
+            inspector=args.inspector,
+            note=args.note,
+            window_id=args.window_id,
         )
         rollback_out = None
         if args.rollback_to:
             gen = coord.epoch_service.current_pointer().generation
             rollback_out = coord.rollback_epoch(args.rollback_to, expected_generation=gen).to_dict()
         res = {"tombstone": entry.to_dict(), "rollback": rollback_out}
+    elif args.command == "reinspect":
+        result = coord.record_reinspection(
+            cutter_id=args.cutter_id,
+            fault_code=args.fault_code,
+            passed=(args.result == "passed"),
+            inspector=args.inspector,
+            note=args.note,
+            window_id=args.window_id,
+        )
+        res = {"reinspection": result.to_dict(), "active_tombstones": [e.to_dict() for e in coord.list_tombstones()]}
     elif args.command == "search":
         q_raw = json.loads(Path(args.query_json).read_text(encoding="utf-8"))
         query = CutterQuery(

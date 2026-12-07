@@ -54,6 +54,19 @@ PYTHONPATH=src python3 -m tbm_cutter_index.cli demo --data-dir sample_data
 PYTHONPATH=src python3 -m tbm_cutter_index.cli degraded --data-dir sample_data
 ```
 
+回滚裁决支持跳过代次的普通撤单撤销、同代同故障多检修窗逐窗生效、渗油等安全锁凭对应故障复检通过解禁，以及目标代找不到锁定刀时的孤儿锁 fail-closed 保留；裁决结果（含 `affected_cutter_ids` 受影响刀号与逐窗 `decisions`）写入 `ROLLBACK` 哈希链台账并随 `/api/epoch/rollback` 响应返回。复检登记：
+
+```bash
+PYTHONPATH=src python3 -m tbm_cutter_index.cli reinspect \
+  --db-path /tmp/tbm_cutter_index.sqlite3 \
+  --cutter-id 0042-F05 --fault-code SEAL_OIL_LEAK --result passed \
+  --inspector INSPECTOR-WANG --note "更换浮动密封复检合格"
+# HTTP: POST /api/tombstone/reinspect （别名 /api/tombstone/reinspection）
+#       GET  /api/tombstones
+```
+
+世代切换 CAS 失败（`409 STALE_GENERATION_CONFLICT`）时不改动墓碑与检索缓存，原版检索保持可用。
+
 ### 3. 启动 HTTP 服务（默认端口 `8000`，Compose 映射 `19405:8000`）
 
 ```bash

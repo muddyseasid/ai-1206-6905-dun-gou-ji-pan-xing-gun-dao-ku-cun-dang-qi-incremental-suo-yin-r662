@@ -32,7 +32,9 @@
 ## 4. 核心一致性与工程不变式
 - **世代单调与传播一致性**：`epoch_meta.generation` 严格单调递增（每次切换或回滚加 1）；`config_hash` 由策略参数摘要计算得出，变更时同步写入 `module_cache_state` 并广播失效 `track_ring_inv_idx`、`cutter_window_match` 与 `tbm_index_journal` 缓存，防止跨世代混读。
 - **幂等与确定性重放**：同一 `(cutter_id, event_seq, depot_code)` 若负载摘要一致则幂等跳过并计数；若负载摘要冲突则进入隔离区并标注 `DUPLICATE_KEY_CONFLICT`。所有排序均以确定性二次键 `cutter_id` 收敛。
-- **故障安全隔离语义**：严重机械故障（`SEAL_OIL_LEAK`、`HUB_CRACK`、`BEARING_SEIZE`）标记为安全锁定墓碑，在世代回滚时仍保持阻断状态直至机务复检解除。
+- **故障安全隔离语义**：严重机械故障（`SEAL_OIL_LEAK`、`HUB_CRACK`、`BEARING_SEIZE`）标记为安全锁定墓碑，在世代回滚时仍保持阻断状态直至机务复检（`record_reinspection(passed=True)`，须刀号与故障码精确对应）通过；复检失败或故障不匹配均不得解禁。
+- **回滚裁决与多窗生效**：回滚沿 `parent_epoch` 链解析被跳过的全部世代，跳过代的普通撤单一律撤销并恢复档期；同一代同一故障的多个半开检修窗以 `window_id` 独立保留、逐窗过滤。目标代索引中找不到锁定刀时，安全锁按 `RETAINED_ORPHAN_SAFETY_LOCK`  fail-closed 保留并列入台账 `orphaned_locks`/`affected_cutter_ids`，绝不因归属未清而删锁（避免放出重新入库的故障刀）；全部逐窗裁决写入哈希链 `ROLLBACK` 台账。
+- **切换失败即原版检索**：世代 CAS 是回滚提交点，墓碑裁决与缓存失效均在 CAS 成功之后执行；`StaleGenerationError`/缺失目标快照时不触碰墓碑与检索缓存，在线检索保持回滚前原版结果。
 
 ## 5. 当前范围与运行边界
 - 纯 Python 3.11 标准库离线自足运行，使用内置 SQLite WAL 与标准库 `ThreadingHTTPServer`，不依赖任何第三方 Python 包或外部网络权重服务。

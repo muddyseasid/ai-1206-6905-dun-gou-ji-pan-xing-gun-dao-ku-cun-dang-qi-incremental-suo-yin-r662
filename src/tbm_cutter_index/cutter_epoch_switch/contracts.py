@@ -46,6 +46,7 @@ class EpochSwitchOutcome:
     invalidated_modules: list[str]
     reason_code: str
     journal_seq_id: int
+    tombstone_report: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

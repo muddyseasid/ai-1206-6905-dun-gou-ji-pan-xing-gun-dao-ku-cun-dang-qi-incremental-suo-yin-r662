@@ -121,6 +121,55 @@ class CutterEpochSwitchService:
             raise EpochSwitchError(f"Epoch snapshot not found: {epoch_id}")
         return SegmentSnapshot.from_dict(row["manifest"])
 
+    def resolve_skipped_epochs(
+        self,
+        target_epoch: str,
+        current_epoch: str,
+        explicit: set[str] | list[str] | tuple[str, ...] | None = None,
+    ) -> set[str]:
+        """Resolve every generation the rollback jumps over.
+
+        The epoch snapshots record ``parent_epoch`` at staging time, so walking
+        the parent chain from the active epoch to the target yields the full
+        set of skipped generations (including intermediate ones when a
+        rollback skips generations). An explicit set always wins; if the chain
+        cannot be walked to the target, fall back to the active epoch only
+        (the pre-existing one-step semantics).
+        """
+        if explicit is not None:
+            return {str(epoch) for epoch in explicit if str(epoch) != target_epoch}
+        if target_epoch == current_epoch:
+            return set()
+        rows = self.store.list_epoch_snapshots()
+        parent_by_epoch = {
+            str(row["epoch_id"]): str(row.get("parent_epoch") or "") for row in rows
+        }
+        skipped: list[str] = []
+        seen: set[str] = set()
+        cursor = current_epoch
+        while cursor and cursor != target_epoch and cursor not in seen:
+            seen.add(cursor)
+            skipped.append(cursor)
+            cursor = parent_by_epoch.get(cursor, "")
+        if cursor == target_epoch:
+            return set(skipped)
+        return {current_epoch}
+
+    def target_live_cutter_ids(self, target_epoch: str, snap_row: dict[str, Any]) -> set[str] | None:
+        """Cutter ids present in the target epoch segment (the rollback view)."""
+        manifest = snap_row.get("manifest")
+        if not isinstance(manifest, dict):
+            snap = self.store.get_epoch_snapshot(target_epoch)
+            manifest = snap.get("manifest") if snap else None
+        if not isinstance(manifest, dict):
+            return None
+        docs = manifest.get("docs")
+        if isinstance(docs, dict):
+            return {str(cid) for cid in docs.keys()}
+        if isinstance(docs, list):
+            return {str(doc.get("cutter_id")) for doc in docs if isinstance(doc, dict) and doc.get("cutter_id")}
+        return None
+
     def switch_epoch(
         self,
         target_epoch: str,
@@ -187,6 +236,8 @@ class CutterEpochSwitchService:
         expected_generation: int,
         policy: dict[str, Any] | None = None,
         reason: str = "SPALL_ABORT_ROLLBACK",
+        skipped_epochs: set[str] | list[str] | tuple[str, ...] | None = None,
+        live_cutter_ids: set[str] | list[str] | tuple[str, ...] | None = None,
     ) -> EpochSwitchOutcome:
         snap_row = self.store.get_epoch_snapshot(target_epoch)
         if snap_row is None:
@@ -194,9 +245,28 @@ class CutterEpochSwitchService:
         current = self.current_pointer()
         aborted_epoch = current.active_epoch
 
+        # Read-only planning before the CAS: no tombstone/cache state is mutated
+        # yet, so a stale-generation switch failure leaves the original retrieval
+        # (pointer, tombstones and match cache) exactly as it was.
+        resolved_skipped = self.resolve_skipped_epochs(
+            target_epoch=target_epoch,
+            current_epoch=aborted_epoch,
+            explicit=skipped_epochs,
+        )
+        target_live_ids: set[str] | None
+        if live_cutter_ids is not None:
+            target_live_ids = {str(cid) for cid in live_cutter_ids}
+        elif self.tombstone_service is not None:
+            target_live_ids = self.target_live_cutter_ids(target_epoch, snap_row)
+        else:
+            target_live_ids = None
+
         new_hash = compute_policy_config_hash(policy) if policy is not None else str(snap_row["config_hash"])
         upstream_digest = str(snap_row["segment_digest"])
 
+        # The epoch pointer CAS is the commit point of the switch. It must run
+        # before any rollback side effect; on StaleGenerationError nothing below
+        # executes and the original retrieval is preserved.
         updated = self.store.switch_epoch_cas(
             expected_generation=expected_generation,
             target_epoch=target_epoch,
@@ -207,10 +277,14 @@ class CutterEpochSwitchService:
         )
         tombstone_report = None
         if self.tombstone_service is not None:
+            # rollback_to_epoch now performs the full generation-skip /
+            # reinspection / orphan adjudication and returns the extended
+            # consistency ledger (decisions + affected cutter ids).
             tombstone_report = self.tombstone_service.rollback_to_epoch(
                 target_epoch=target_epoch,
-                aborted_epochs={aborted_epoch},
+                aborted_epochs=resolved_skipped,
                 external_store=self.store,
+                live_cutter_ids=target_live_ids,
             )
 
         if policy is not None:
@@ -221,6 +295,7 @@ class CutterEpochSwitchService:
             upstream_digest=upstream_digest,
             reason=reason,
         )
+        report_dict = tombstone_report.to_dict() if tombstone_report is not None else None
         receipt = self.journal_service.record_event(
             tx_id=f"tx-{uuid.uuid4().hex[:12]}",
             action="ROLLBACK",
@@ -232,7 +307,9 @@ class CutterEpochSwitchService:
             payload={
                 "invalidated_modules": invalidated,
                 "aborted_epoch": aborted_epoch,
-                "tombstone_report": tombstone_report.to_dict() if tombstone_report else None,
+                "skipped_epochs": sorted(resolved_skipped),
+                "target_live_cutter_count": len(target_live_ids) if target_live_ids is not None else None,
+                "tombstone_report": report_dict,
             },
         )
         return EpochSwitchOutcome(
@@ -244,6 +321,7 @@ class CutterEpochSwitchService:
             invalidated_modules=invalidated,
             reason_code=reason,
             journal_seq_id=receipt.seq_id,
+            tombstone_report=report_dict,
         )
 
     def rotate_policy_config(

@@ -15,7 +15,10 @@ from tbm_cutter_index.cutter_window_match.contracts import CutterQuery, WindowMa
 from tbm_cutter_index.cutter_window_match.service import CutterWindowMatchService
 from tbm_cutter_index.ring_life_scorer.contracts import LifeScoreInput, LifeScoreOutput
 from tbm_cutter_index.ring_life_scorer.service import RingLifeScorerService
-from tbm_cutter_index.spall_abort_tombstone.contracts import TombstoneEntry
+from tbm_cutter_index.spall_abort_tombstone.contracts import (
+    ReinspectionResult,
+    TombstoneEntry,
+)
 from tbm_cutter_index.spall_abort_tombstone.service import SpallAbortTombstoneService
 from tbm_cutter_index.tbm_index_journal.contracts import JournalExportResult
 from tbm_cutter_index.tbm_index_journal.service import TbmIndexJournalService
@@ -121,6 +124,7 @@ class CutterIndexCoordinator:
         severity: str = "HIGH",
         inspector: str = "SYSTEM",
         note: str = "",
+        window_id: str | None = None,
     ) -> TombstoneEntry:
         pointer = self.epoch_service.current_pointer()
         entry = self.tombstone_service.record_abort(
@@ -134,6 +138,7 @@ class CutterIndexCoordinator:
             inspector=inspector,
             note=note,
             external_store=self.store,
+            window_id=window_id,
         )
         self.match_service.invalidate_cache(pointer.config_hash, pointer.active_epoch, reason=f"ABORT:{fault_code}")
         self.journal_service.record_event(
@@ -148,12 +153,104 @@ class CutterIndexCoordinator:
         )
         return entry
 
-    def rollback_epoch(self, target_epoch: str, expected_generation: int, reason: str = "SPALL_ABORT_ROLLBACK") -> EpochSwitchOutcome:
+    def record_spall_abort_windows(
+        self,
+        cutter_id: str,
+        fault_code: str,
+        windows: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+        severity: str = "HIGH",
+        inspector: str = "SYSTEM",
+        note: str = "",
+    ) -> list[TombstoneEntry]:
+        """Record several independent maintenance windows for one cutter/fault."""
+        pointer = self.epoch_service.current_pointer()
+        entries = self.tombstone_service.record_abort_windows(
+            cutter_id=cutter_id,
+            epoch_id=pointer.active_epoch,
+            generation=pointer.generation,
+            fault_code=fault_code,
+            windows=windows,
+            severity=severity,
+            inspector=inspector,
+            note=note,
+            external_store=self.store,
+        )
+        self.match_service.invalidate_cache(
+            pointer.config_hash, pointer.active_epoch, reason=f"ABORT:{fault_code}:{len(entries)}WINDOWS"
+        )
+        for entry in entries:
+            self.journal_service.record_event(
+                tx_id=f"tx-{uuid.uuid4().hex[:12]}",
+                action="ABORT_TOMBSTONE",
+                epoch_id=pointer.active_epoch,
+                previous_epoch=pointer.active_epoch,
+                generation=pointer.generation,
+                config_hash=pointer.config_hash,
+                reason_code=fault_code,
+                payload=entry.to_dict(),
+            )
+        return entries
+
+    def record_reinspection(
+        self,
+        cutter_id: str,
+        fault_code: str,
+        passed: bool,
+        inspector: str = "INSPECTOR",
+        note: str = "",
+        window_id: str | None = None,
+    ) -> ReinspectionResult:
+        """Record a fault re-inspection; a passing matching inspection releases safety locks."""
+        pointer = self.epoch_service.current_pointer()
+        result = self.tombstone_service.record_reinspection(
+            cutter_id=cutter_id,
+            fault_code=fault_code,
+            passed=passed,
+            inspector=inspector,
+            note=note,
+            window_id=window_id,
+            external_store=self.store,
+        )
+        self.match_service.invalidate_cache(
+            pointer.config_hash,
+            pointer.active_epoch,
+            reason=f"REINSPECTION:{fault_code}:{'PASSED' if passed else 'FAILED'}",
+        )
+        self.journal_service.record_event(
+            tx_id=f"tx-{uuid.uuid4().hex[:12]}",
+            action="REINSPECTION",
+            epoch_id=pointer.active_epoch,
+            previous_epoch=pointer.active_epoch,
+            generation=pointer.generation,
+            config_hash=pointer.config_hash,
+            reason_code=result.reason_code,
+            payload=result.to_dict(),
+        )
+        return result
+
+    # Verb-oriented alias for callers that prefer "submit re-inspection".
+    submit_reinspection = record_reinspection
+
+    def list_tombstones(self, active_only: bool = True) -> list[TombstoneEntry]:
+        if active_only:
+            return self.tombstone_service.all_active_entries()
+        return self.tombstone_service.all_entries()
+
+    def rollback_epoch(
+        self,
+        target_epoch: str,
+        expected_generation: int,
+        reason: str = "SPALL_ABORT_ROLLBACK",
+        skipped_epochs: set[str] | list[str] | tuple[str, ...] | None = None,
+        live_cutter_ids: set[str] | list[str] | tuple[str, ...] | None = None,
+    ) -> EpochSwitchOutcome:
         return self.epoch_service.rollback_epoch(
             target_epoch=target_epoch,
             expected_generation=expected_generation,
             policy=self.policy,
             reason=reason,
+            skipped_epochs=skipped_epochs,
+            live_cutter_ids=live_cutter_ids,
         )
 
     def search_and_score(self, query: CutterQuery) -> tuple[WindowMatchResponse, list[LifeScoreOutput]]:
@@ -276,6 +373,19 @@ class CutterIndexCoordinator:
 
         abort_records = []
         for item in aborts_raw["aborts"]:
+            windows = item.get("windows")
+            if isinstance(windows, list) and windows:
+                # 同代同故障多个检修窗：每个窗独立登记、独立生效。
+                entries = self.record_spall_abort_windows(
+                    cutter_id=item["cutter_id"],
+                    fault_code=item["fault_code"],
+                    windows=windows,
+                    severity=item["severity"],
+                    inspector=item["inspector"],
+                    note=item["note"],
+                )
+                abort_records.extend(entry.to_dict() for entry in entries)
+                continue
             entry = self.record_spall_abort(
                 cutter_id=item["cutter_id"],
                 fault_code=item["fault_code"],

@@ -8,6 +8,30 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+from tbm_cutter_index.spall_abort_tombstone.contracts import derive_tombstone_window_id
+
+TOMBSTONE_TABLE_DDL = """
+                CREATE TABLE IF NOT EXISTS tombstone_records (
+                    window_id TEXT NOT NULL PRIMARY KEY,
+                    cutter_id TEXT NOT NULL,
+                    epoch_id TEXT NOT NULL,
+                    fault_code TEXT NOT NULL,
+                    lock_start INTEGER NOT NULL,
+                    lock_end INTEGER NOT NULL,
+                    severity TEXT NOT NULL,
+                    safety_pinned INTEGER NOT NULL,
+                    active_flag INTEGER NOT NULL,
+                    reinspection_status TEXT NOT NULL DEFAULT 'NONE',
+                    reinspection_inspector TEXT NOT NULL DEFAULT '',
+                    reinspection_note TEXT NOT NULL DEFAULT '',
+                    reinspected_at INTEGER NOT NULL DEFAULT 0,
+                    inspector TEXT NOT NULL,
+                    note TEXT NOT NULL,
+                    recorded_at TEXT NOT NULL,
+                    UNIQUE(cutter_id, epoch_id, fault_code, lock_start, lock_end)
+                )
+                """
+
 
 class StorageWriteError(RuntimeError):
     """Raised when the WAL database path cannot be initialized or written."""
@@ -95,20 +119,6 @@ class WalEpochStore:
                     manifest_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
-                CREATE TABLE IF NOT EXISTS tombstone_records (
-                    cutter_id TEXT NOT NULL,
-                    epoch_id TEXT NOT NULL,
-                    fault_code TEXT NOT NULL,
-                    lock_start INTEGER NOT NULL,
-                    lock_end INTEGER NOT NULL,
-                    severity TEXT NOT NULL,
-                    safety_pinned INTEGER NOT NULL,
-                    active_flag INTEGER NOT NULL,
-                    inspector TEXT NOT NULL,
-                    note TEXT NOT NULL,
-                    recorded_at TEXT NOT NULL,
-                    PRIMARY KEY (cutter_id, epoch_id, fault_code)
-                );
                 CREATE TABLE IF NOT EXISTS module_cache_state (
                     module_name TEXT PRIMARY KEY,
                     epoch_id TEXT NOT NULL,
@@ -139,9 +149,12 @@ class WalEpochStore:
                     created_at TEXT NOT NULL
                 );
                 """
+                + TOMBSTONE_TABLE_DDL
             )
         finally:
             conn.close()
+
+        self._migrate_tombstone_window_schema()
 
         with self.begin_immediate() as tx_conn:
             row = tx_conn.execute("SELECT id FROM epoch_meta WHERE id = 1").fetchone()
@@ -154,6 +167,73 @@ class WalEpochStore:
                     """,
                     ("epoch-0000", 0, "bootstrap-00000000", now, "BOOTSTRAP_INIT"),
                 )
+
+    def _migrate_tombstone_window_schema(self) -> None:
+        """Upgrade the legacy ``(cutter_id, epoch_id, fault_code)`` PK table.
+
+        The legacy schema could only hold one maintenance window per
+        cutter/epoch/fault and silently overwrote additional windows. The new
+        schema keys rows by deterministic ``window_id`` and keeps the
+        reinspection lifecycle columns. Existing rows are rebuilt in place with
+        a derived window id so persisted rollback/reinspection state survives
+        an upgrade.
+        """
+        conn = self._connect()
+        try:
+            cols = [str(r["name"]) for r in conn.execute("PRAGMA table_info(tombstone_records)").fetchall()]
+            if not cols or "window_id" in cols:
+                return
+            legacy_rows = conn.execute(
+                "SELECT cutter_id, epoch_id, fault_code, lock_start, lock_end, severity, "
+                "safety_pinned, active_flag, inspector, note, recorded_at "
+                "FROM tombstone_records"
+            ).fetchall()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute("ALTER TABLE tombstone_records RENAME TO tombstone_records_legacy")
+                conn.execute(TOMBSTONE_TABLE_DDL)
+                for row in legacy_rows:
+                    wid = derive_tombstone_window_id(
+                        str(row["cutter_id"]),
+                        str(row["epoch_id"]),
+                        str(row["fault_code"]),
+                        int(row["lock_start"]),
+                        int(row["lock_end"]),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO tombstone_records (
+                            window_id, cutter_id, epoch_id, fault_code, lock_start, lock_end,
+                            severity, safety_pinned, active_flag, reinspection_status,
+                            reinspection_inspector, reinspection_note, reinspected_at,
+                            inspector, note, recorded_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'NONE', '', '', 0, ?, ?, ?)
+                        """,
+                        (
+                            wid,
+                            str(row["cutter_id"]),
+                            str(row["epoch_id"]),
+                            str(row["fault_code"]),
+                            int(row["lock_start"]),
+                            int(row["lock_end"]),
+                            str(row["severity"]),
+                            1 if row["safety_pinned"] else 0,
+                            1 if row["active_flag"] else 0,
+                            str(row["inspector"]),
+                            str(row["note"]),
+                            str(row["recorded_at"]),
+                        ),
+                    )
+                conn.execute("DROP TABLE tombstone_records_legacy")
+                conn.execute("COMMIT")
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
+        finally:
+            conn.close()
 
     def get_epoch_meta(self) -> dict[str, Any]:
         with self.read_conn() as conn:
@@ -313,24 +393,44 @@ class WalEpochStore:
 
     def upsert_tombstone(self, record: dict[str, Any]) -> None:
         now = utc_now_iso()
+        window_id = str(
+            record.get("window_id")
+            or derive_tombstone_window_id(
+                str(record["cutter_id"]),
+                str(record["epoch_id"]),
+                str(record["fault_code"]),
+                int(record["lock_start"]),
+                int(record["lock_end"]),
+            )
+        )
         with self.begin_immediate() as conn:
             conn.execute(
                 """
                 INSERT INTO tombstone_records (
-                    cutter_id, epoch_id, fault_code, lock_start, lock_end, severity,
-                    safety_pinned, active_flag, inspector, note, recorded_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(cutter_id, epoch_id, fault_code) DO UPDATE SET
+                    window_id, cutter_id, epoch_id, fault_code, lock_start, lock_end,
+                    severity, safety_pinned, active_flag, reinspection_status,
+                    reinspection_inspector, reinspection_note, reinspected_at,
+                    inspector, note, recorded_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(window_id) DO UPDATE SET
+                    cutter_id=excluded.cutter_id,
+                    epoch_id=excluded.epoch_id,
+                    fault_code=excluded.fault_code,
                     lock_start=excluded.lock_start,
                     lock_end=excluded.lock_end,
                     severity=excluded.severity,
                     safety_pinned=excluded.safety_pinned,
                     active_flag=excluded.active_flag,
+                    reinspection_status=excluded.reinspection_status,
+                    reinspection_inspector=excluded.reinspection_inspector,
+                    reinspection_note=excluded.reinspection_note,
+                    reinspected_at=excluded.reinspected_at,
                     inspector=excluded.inspector,
                     note=excluded.note,
                     recorded_at=excluded.recorded_at
                 """,
                 (
+                    window_id,
                     record["cutter_id"],
                     record["epoch_id"],
                     record["fault_code"],
@@ -339,6 +439,10 @@ class WalEpochStore:
                     record["severity"],
                     1 if record.get("safety_pinned") else 0,
                     1 if record.get("active_flag", True) else 0,
+                    str(record.get("reinspection_status") or "NONE"),
+                    str(record.get("reinspection_inspector") or ""),
+                    str(record.get("reinspection_note") or ""),
+                    int(record.get("reinspected_at") or 0),
                     record.get("inspector", "UNKNOWN"),
                     record.get("note", ""),
                     now,

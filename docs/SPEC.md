@@ -57,6 +57,19 @@ $$\text{LogSumExp}(\mathbf{s} / T) = m + \ln \sum_{c=1}^{C} \exp\left(\frac{s_c}
 - 若 $|R| > 0$ 且 $|H_K| = 0$：标记 `EMPTY_HITS`，Recall/NDCG/MRR 记 `0.0` 并累加 `empty_hit_queries`（计入可评测查询分母）。
 - 有效查询的 $\text{NDCG}@K = \frac{\text{DCG}@K}{\text{IDCG}@K}$，其中 $\text{IDCG}@K > 0$ 由 $|R| > 0$ 保证。
 
+### 2.5 检修窗身份、世代回滚裁决与安全锁复检
+- **窗口身份**：每条半开检修窗以确定性 `window_id = "WIN-" + sha1(cutter_id|epoch_id|fault_code|lock_start|lock_end)[:16]` 标识；同一 `(cutter_id, epoch_id, fault_code)` 下的多个不同区间是相互独立的窗口，内存与 `tombstone_records`（主键 `window_id`，`UNIQUE(cutter_id, epoch_id, fault_code, lock_start, lock_end)`）均逐窗保留，过滤时任一窗口与请求区间严格相交即 `TOMBSTONE_MAINTENANCE_LOCKOUT`。完全相同区间的重放收敛到同一窗口（幂等）。
+- **跳过代次集合**：回滚目标世代 $T$ 与当前活跃世代 $C$ 之间，沿 `epoch_snapshots.parent_epoch` 链从 $C$ 走到 $T$ 收集全部被跨过的世代（含中间代）；调用方也可显式传入 `skipped_epochs` 覆盖。链无法到达 $T$ 时退化为仅当前世代（单步语义）。
+- **回滚裁决（逐窗，fail-closed）**：对每个仍活跃的锁窗给出 `WindowAdjudication`：
+  1. 普通撤单（非安全钉扎）且其 `epoch_id` 属于跳过集合 → `RETRACTED_SKIPPED_EPOCH`，置 `active_flag=0`，`restorable=true`，对应档期恢复；
+  2. 安全锁（`SEAL_OIL_LEAK`/`HUB_CRACK`/`BEARING_SEIZE` 或 `severity=CRITICAL`）且同 `(cutter_id, fault_code)` 的复检状态为 `PASSED` → `RELEASED_REINSPECTION_PASSED`，解禁、档期恢复；
+  3. 安全锁无通过复检 → `RETAINED_SAFETY_LOCK`（`SAFETY_LOCK_REINSPECTION_REQUIRED`），继续阻断；
+  4. 保留锁的刀号不在目标世代快照 `docs` 键集合中（目标代找不到锁定刀）→ 追加 `RETAINED_ORPHAN_SAFETY_LOCK`（`ORPHAN_LOCK_OWNERSHIP_UNRESOLVED`）与 `orphaned_locks`，**只登记、不删锁**：归属未查清前删锁会放出可能已重新入库的故障刀；
+  5. 属于目标/祖先世代链的普通锁 → `UNCHANGED_IN_TARGET_LINEAGE`。
+- **复检门**：`record_reinspection(cutter_id, fault_code, passed, ...)` 按归一化大写 `fault_code` 与刀号精确匹配（可再按 `window_id` 限定）。仅 `passed=true` 才把匹配窗置为非活跃并记录 `reinspection_status=PASSED`；`passed=false` 保持锁定并记录 `FAILED`；复检 `SEAL_OIL_LEAK` 不会解除同刀 `HUB_CRACK` 锁；无匹配锁返回 `NO_MATCHING_TOMBSTONE_LOCK`。
+- **裁决台账**：`TombstoneConsistencyReport`（及别名 `RollbackAdjudicationReport`）携带 `decisions`（每窗裁决）、`affected_cutter_ids`（本次裁决涉及的全部刀号，排序去重，供台账列出受影响刀号）、`restored_cutter_ids`、`retained_safety_pinned`、`orphaned_locks`、`retracted_count`、`released_count`、`consistent`。`ROLLBACK` 哈希链台账条目的 `payload.tombstone_report` 内嵌完整报告；`GET /api/journal/entries` 与原子导出 JSON 均可审计。
+- **切换失败保检索**：`CutterEpochSwitchService.rollback_epoch` 先做只读规划（跳过集/目标代刀号），再执行 `switch_epoch_cas`；CAS 抛 `StaleGenerationError`（HTTP 409）时，墓碑状态、下游缓存与台账均不发生任何变更，随后的检索返回切换前原版结果（查询缓存亦未失效）。目标快照缺失抛 `EpochSwitchError`，同样不产生副作用。
+
 ## 3. 乐观锁与配置指纹传播契约
 - SQLite WAL 事务使用 `BEGIN IMMEDIATE` 获取写锁，核验 `UPDATE epoch_meta SET active_epoch=?, generation=generation+1, config_hash=? WHERE id=1 AND generation=?`；影响行数为 `0` 时抛出 `StaleGenerationError`（HTTP `409`）。
 - 策略配置指纹 `config_hash` 为政策关键参数规范 JSON 的 SHA-256 前 16 位十六进制串。切换/回滚或策略变更后，同步更新 `module_cache_state` 并失效下游模块内存缓存。
