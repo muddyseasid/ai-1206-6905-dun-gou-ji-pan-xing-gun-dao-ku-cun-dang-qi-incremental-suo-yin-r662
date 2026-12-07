@@ -1,0 +1,86 @@
+{
+  "queries": [
+    {
+      "query_id": "Q-GRANITE-FACE",
+      "text": "granite hard rock face single disc cutter high quartz",
+      "target_cutter_type": "face_single",
+      "target_ucs_mpa": 205.0,
+      "target_quartz_pct": 0.46,
+      "target_cai": 3.9,
+      "target_track_radius_mm": 1750.0,
+      "target_blade_width_mm": 22.0,
+      "req_start": 1733628800,
+      "req_end": 1733700000,
+      "top_k": 5,
+      "relevant_cutters": {
+        "0042-F04": 3,
+        "0042-F06": 2,
+        "0042-G08": 1
+      }
+    },
+    {
+      "query_id": "Q-COMPOSITE-CENTER",
+      "text": "composite fault zone center twin cutter mudstone",
+      "target_cutter_type": "center_twin",
+      "target_ucs_mpa": 100.0,
+      "target_quartz_pct": 0.30,
+      "target_cai": 2.5,
+      "target_track_radius_mm": 240.0,
+      "target_blade_width_mm": 19.0,
+      "req_start": 1733560000,
+      "req_end": 1733680000,
+      "top_k": 5,
+      "relevant_cutters": {
+        "0042-C01": 3,
+        "0042-C02": 2
+      }
+    },
+    {
+      "query_id": "Q-SANDSTONE-GAGE",
+      "text": "sandstone abrasive high quartz gage cutter outer rim",
+      "target_cutter_type": "gage_cutter",
+      "target_ucs_mpa": 165.0,
+      "target_quartz_pct": 0.54,
+      "target_cai": 4.1,
+      "target_track_radius_mm": 3100.0,
+      "target_blade_width_mm": 25.4,
+      "req_start": 1733650000,
+      "req_end": 1733750000,
+      "top_k": 5,
+      "relevant_cutters": {
+        "0042-G08": 3,
+        "0042-F06": 2
+      }
+    },
+    {
+      "query_id": "Q-OOD-EXTREME-BASALT",
+      "text": "ultra hard basalt 460mpa 44mm experimental laser cutter",
+      "target_cutter_type": "face_single",
+      "target_ucs_mpa": 460.0,
+      "target_quartz_pct": 0.98,
+      "target_cai": 8.5,
+      "target_track_radius_mm": 5900.0,
+      "target_blade_width_mm": 44.0,
+      "req_start": 1733628800,
+      "req_end": 1733700000,
+      "top_k": 3,
+      "relevant_cutters": {}
+    },
+    {
+      "query_id": "Q-EMPTY-WINDOW",
+      "text": "granite face cutter far future window",
+      "target_cutter_type": "face_single",
+      "target_ucs_mpa": 190.0,
+      "target_quartz_pct": 0.45,
+      "target_cai": 3.8,
+      "target_track_radius_mm": 1800.0,
+      "target_blade_width_mm": 22.0,
+      "req_start": 1735000000,
+      "req_end": 1735100000,
+      "top_k": 5,
+      "relevant_cutters": {
+        "0042-F04": 2
+      }
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+services:
+  tbm-cutter-index:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "19405:8000"
+    environment:
+      TBM_DB_PATH: "/tmp/tbm_cutter_index.sqlite3"
+      TBM_POLICY_PATH: "/app/configs/tbm_index_policy.json"
+      TBM_PROFILES_PATH: "/app/configs/rock_strata_profiles.json"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).read()"]
+      interval: 10s
+      timeout: 3s
+      retries: 3

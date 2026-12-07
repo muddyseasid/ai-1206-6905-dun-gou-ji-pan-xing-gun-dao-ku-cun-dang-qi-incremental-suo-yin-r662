@@ -1,0 +1,31 @@
+{
+  "aborts": [
+    {
+      "cutter_id": "0042-F03",
+      "fault_code": "RING_SPALL",
+      "severity": "HIGH",
+      "lock_start": 1733600000,
+      "lock_end": 1733628800,
+      "inspector": "INSPECTOR-ZHAO",
+      "note": "刀圈局部崩刃 4.5mm 需回厂修磨"
+    },
+    {
+      "cutter_id": "0042-G07",
+      "fault_code": "ECCENTRIC_WEAR",
+      "severity": "MEDIUM",
+      "lock_start": 1733610000,
+      "lock_end": 1733650000,
+      "inspector": "INSPECTOR-LI",
+      "note": "偏磨超限 2.8mm 锁定检修"
+    },
+    {
+      "cutter_id": "0042-F05",
+      "fault_code": "SEAL_OIL_LEAK",
+      "severity": "CRITICAL",
+      "lock_start": 1733580000,
+      "lock_end": 1733860000,
+      "inspector": "INSPECTOR-WANG",
+      "note": "浮动密封渗油，禁止装机，回滚期间仍维持安全隔离"
+    }
+  ]
+}

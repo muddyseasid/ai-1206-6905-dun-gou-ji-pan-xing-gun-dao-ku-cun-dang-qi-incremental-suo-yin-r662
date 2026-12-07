@@ -1,0 +1,37 @@
+{
+  "catalog_revision": "strata-2026-q4",
+  "strata_profiles": {
+    "granite_hard": {
+      "label": "微风化花岗岩",
+      "ucs_range_mpa": [140.0, 260.0],
+      "quartz_pct_range": [0.28, 0.52],
+      "cai_abrasivity": 3.8,
+      "recommended_cutter_types": ["face_single", "gage_cutter"],
+      "recommended_blade_width_mm": [17.0, 22.0]
+    },
+    "composite_fault_zone": {
+      "label": "上软下硬复合地层断裂带",
+      "ucs_range_mpa": [45.0, 165.0],
+      "quartz_pct_range": [0.18, 0.42],
+      "cai_abrasivity": 2.9,
+      "recommended_cutter_types": ["center_twin", "face_single"],
+      "recommended_blade_width_mm": [19.0, 25.4]
+    },
+    "sandstone_abrasive": {
+      "label": "高磨蚀中粗砂岩",
+      "ucs_range_mpa": [75.0, 145.0],
+      "quartz_pct_range": [0.45, 0.72],
+      "cai_abrasivity": 4.1,
+      "recommended_cutter_types": ["face_single", "gage_cutter"],
+      "recommended_blade_width_mm": [19.0, 25.4]
+    },
+    "mudstone_silty": {
+      "label": "粉砂质泥岩",
+      "ucs_range_mpa": [18.0, 62.0],
+      "quartz_pct_range": [0.08, 0.24],
+      "cai_abrasivity": 1.2,
+      "recommended_cutter_types": ["center_twin", "face_single"],
+      "recommended_blade_width_mm": [14.0, 19.0]
+    }
+  }
+}

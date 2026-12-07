@@ -1,0 +1,37 @@
+{
+  "policy_version": "2026.12.1",
+  "bm25": {
+    "k1": 1.4,
+    "b": 0.72
+  },
+  "rrf": {
+    "k": 60,
+    "bm25_weight": 1.0,
+    "vector_weight": 1.0,
+    "ips_gamma": 0.08
+  },
+  "calibration": {
+    "temperature": 1.85,
+    "ood_energy_threshold": -1.15,
+    "ood_z_threshold": 4.2,
+    "feature_means": [125.0, 0.38, 2.4, 0.32, 1850.0, 19.0],
+    "feature_stds": [58.0, 0.22, 1.35, 0.24, 980.0, 3.6],
+    "var_eps": 1e-6
+  },
+  "limits": {
+    "ring_diameter_mm_min": 380.0,
+    "ring_diameter_mm_max": 560.0,
+    "blade_width_mm_min": 12.0,
+    "blade_width_mm_max": 32.0,
+    "track_radius_mm_min": 120.0,
+    "track_radius_mm_max": 4200.0,
+    "max_wear_mm": 45.0,
+    "ucs_mpa_min": 5.0,
+    "ucs_mpa_max": 320.0
+  },
+  "safety_pinned_faults": [
+    "SEAL_OIL_LEAK",
+    "HUB_CRACK",
+    "BEARING_SEIZE"
+  ]
+}
